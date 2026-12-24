@@ -81,7 +81,6 @@ Measured on the release build with the desktop wallpaper applied to Monitor 1 (A
 - **Frame time:** 8.3 ms
 - **Working set:** 141 MB (peak 144 MB)
 - **Private working set (Task Manager memory column):** ~72 MB
-- **Idle working set (no wallpaper applied):** ~134 MB
 - **After importing a 1920 × 1080 PNG and trimming:** 121 MB working set, 140 MB peak
 
 The live app renders the main window every fourth frame while the desktop wallpaper is active so the desktop keeps the full 120 FPS budget. The UI preview remains responsive at ~30 FPS.
