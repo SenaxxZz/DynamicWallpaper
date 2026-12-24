@@ -1,0 +1,53 @@
+[package]
+name = "dynamic-wallpaper"
+version = "1.0.0"
+edition = "2021"
+description = "A lightweight 4K 120 FPS animated wallpaper engine for Windows, written in Rust."
+authors = ["SenaxZz"]
+license = "MIT"
+
+[[bin]]
+name = "DynamicWallpaper"
+path = "src/main.rs"
+
+[dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "parking_lot"] }
+winit = "0.30.13"
+pollster = "1.0"
+bytemuck = { version = "1.25", features = ["derive"] }
+ab_glyph = "0.2.32"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dirs = "6.0"
+rfd = "0.17.2"
+tiny-skia = "0.11.4"
+raw-window-handle = "0.6.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Registry",
+    "Win32_System_Power",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_System_SystemInformation",
+    "Win32_UI_HiDpi",
+    "Win32_System_Console",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
