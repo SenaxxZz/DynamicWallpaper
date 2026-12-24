@@ -13,6 +13,7 @@ mod state;
 mod text;
 mod theme;
 mod ui;
+mod video;
 mod views;
 mod wallpaper;
 
@@ -49,6 +50,109 @@ fn main() {
     if args.iter().any(|a| a == "--monitors") {
         for m in platform::enumerate_monitors() {
             println!("{:?}", m);
+        }
+        return;
+    }
+    if let Some(path) = arg_value(&args, "--video-info") {
+        match video::probe_video(Path::new(&path)) {
+            Ok(info) => println!("{}x{} @ {:.2} fps", info.width, info.height, info.fps),
+            Err(e) => {
+                eprintln!("video probe failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if let Some(path) = arg_value(&args, "--video-test") {
+        let out = arg_value(&args, "--out").unwrap_or_else(|| "video_frame.png".to_string());
+        match video::decode_first_frame(Path::new(&path)) {
+            Ok(frame) => {
+                let rgba = video::nv12_to_rgba(&frame, 1920, 1080);
+                if let Err(e) = gpu::save_rgba_png(Path::new(&out), 1920, 1080, &rgba) {
+                    eprintln!("save failed: {e}");
+                    std::process::exit(1);
+                }
+                println!("decoded {}x{} pts={:.1}ms -> {}", frame.width, frame.height, frame.pts_ms, out);
+            }
+            Err(e) => {
+                eprintln!("video decode failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if let Some(path) = arg_value(&args, "--video-test-skip") {
+        let skip = arg_value(&args, "--skip").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        let out = arg_value(&args, "--out").unwrap_or_else(|| "video_frame.png".to_string());
+        match video::VideoDecoder::open(Path::new(&path)) {
+            Ok(mut decoder) => {
+                let mut frame = None;
+                for _ in 0..=skip {
+                    frame = decoder.recv_timeout(std::time::Duration::from_secs(3));
+                    if frame.is_none() {
+                        break;
+                    }
+                }
+                if let Some(frame) = frame {
+                    let rgba = video::nv12_to_rgba(&frame, 1920, 1080);
+                    if let Err(e) = gpu::save_rgba_png(Path::new(&out), 1920, 1080, &rgba) {
+                        eprintln!("save failed: {e}");
+                        std::process::exit(1);
+                    }
+                    println!("decoded frame {} pts={:.1}ms -> {}", skip, frame.pts_ms, out);
+                } else {
+                    eprintln!("no frame decoded");
+                    std::process::exit(1);
+                }
+                decoder.stop();
+            }
+            Err(e) => {
+                eprintln!("video decode failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if let Some(path) = arg_value(&args, "--video-transcode") {
+        let out = arg_value(&args, "--out").unwrap_or_else(|| "transcoded_1080p.mp4".to_string());
+        match video::transcode_video_to_1080p(Path::new(&path), Path::new(&out)) {
+            Ok(()) => println!("transcoded -> {}", out),
+            Err(e) => {
+                eprintln!("video transcode failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if let Some(path) = arg_value(&args, "--video-decode-test") {
+        match video::VideoDecoder::open(Path::new(&path)) {
+            Ok(mut decoder) => {
+                let start = std::time::Instant::now();
+                let mut count = 0u32;
+                let mut last_pts = 0.0f64;
+                while count < 90 {
+                    if let Some(frame) = decoder.recv_timeout(std::time::Duration::from_secs(3)) {
+                        last_pts = frame.pts_ms;
+                        count += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mem = platform::process_memory();
+                println!(
+                    "decoded {} frames in {:.2}s last_pts={:.1}ms working_set={:.1}MB peak={:.1}MB",
+                    count,
+                    start.elapsed().as_secs_f64(),
+                    last_pts,
+                    mem.working_set_mb,
+                    mem.peak_working_set_mb
+                );
+                decoder.stop();
+            }
+            Err(e) => {
+                eprintln!("video decode test failed: {e}");
+                std::process::exit(1);
+            }
         }
         return;
     }

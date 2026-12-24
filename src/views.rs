@@ -633,7 +633,7 @@ fn draw_card(ui: &mut Ui, state: &mut AppState, tr: &mut TextRenderer, idx: usiz
     let label_rect = [rect[0], rect[1] + CARD_THUMB_H - 2.0, CARD_W, CARD_LABEL_H + 2.0];
     ui.rect(label_rect, if selected { rgba(27, 46, 58, 1.0) } else if hovered { rgba(24, 38, 48, 1.0) } else { BG_CARD_LABEL }, 3.0);
     // Badge
-    let badge = if kind == "Procedural" { "4K" } else if kind == "GIF" { "GIF" } else { "IMG" };
+    let badge = if kind == "Procedural" { "4K" } else if kind == "GIF" { "GIF" } else if kind == "Video" { "VID" } else { "IMG" };
     let badge_w = ui.text_width(badge, 9.0, FontId::Bold, tr) + 10.0;
     ui.rect([rect[0] + 6.0, rect[1] + 6.0, badge_w, 16.0], rgba(8, 16, 22, 0.74), 3.0);
     ui.text_centered_y(badge, rect[0] + 6.0 + badge_w * 0.5, rect[1] + 14.0, 9.0, rgba(236, 246, 252, 1.0), FontId::Bold, Align::Center, None, tr);
@@ -689,16 +689,18 @@ fn draw_preview_panel(ui: &mut Ui, state: &mut AppState, tr: &mut TextRenderer, 
         let w = &state.wallpapers[idx];
         (w.id, w.title.clone(), w.author.clone(), w.description.clone(), w.kind_label(), w.category.clone(), w.tags.clone(), w.accent, w.settings.parallax)
     };
-    let _ = (id, settings_parallax);
+    let _ = settings_parallax;
+    let is_video = state.wallpapers[idx].is_video();
     let pad = 12.0;
     let inner_w = panel[2] - pad * 2.0;
     let preview_h = inner_w * 9.0 / 16.0;
     let preview_rect = [panel[0] + pad, panel[1] + pad, inner_w, preview_h];
     ui.shadow(preview_rect, 4.0, 14.0, 5.0, rgba(0, 0, 0, 0.45));
-    ui.image(preview_rect, TextureKey::Preview, [0.0, 0.0, 1.0, 1.0], WHITE, 4.0);
+    let preview_key = if is_video && state.applied != Some(idx) { TextureKey::Thumb(id) } else { TextureKey::Preview };
+    ui.image(preview_rect, preview_key, [0.0, 0.0, 1.0, 1.0], WHITE, 4.0);
     ui.outline(preview_rect, rgba(88, 130, 154, 0.55), 4.0, 1.0);
     // Preview overlays
-    draw_pill(ui, tr, preview_rect[0] + 8.0, preview_rect[1] + 8.0, "4K", rgba(8, 16, 22, 0.72), TEXT_BRIGHT, None);
+    draw_pill(ui, tr, preview_rect[0] + 8.0, preview_rect[1] + 8.0, if is_video { "VIDEO" } else { "4K" }, rgba(8, 16, 22, 0.72), TEXT_BRIGHT, None);
     let live_fps = state.live_fps();
     let fps_text = format!("{:.0} FPS", live_fps.max(0.0));
     let fps_w = ui.text_width(&fps_text, 10.0, FontId::Bold, tr) + 24.0;
@@ -822,7 +824,7 @@ fn draw_preview_panel(ui: &mut Ui, state: &mut AppState, tr: &mut TextRenderer, 
             ("Memory", format!("{:.0} / {} MB", state.stats.memory_mb, state.settings.memory_budget_mb)),
             ("GPU", state.stats.gpu_name.clone()),
             ("Backend", state.stats.backend.clone()),
-            ("Quality", format!("{}  ·  {:.0}%", state.settings.quality.short_label(), state.stats.effective_quality * 100.0)),
+            ("Quality", if is_video { "Source · 1080p".to_string() } else { format!("{}  ·  {:.0}%", state.settings.quality.short_label(), state.stats.effective_quality * 100.0) }),
         ]
     };
     for (label, value) in &rows {
@@ -850,7 +852,11 @@ fn draw_preview_panel(ui: &mut Ui, state: &mut AppState, tr: &mut TextRenderer, 
         state.push_action(Action::StopDesktop);
     }
     if edit_clicked {
-        state.push_action(Action::OpenEditor(idx));
+        if is_video {
+            state.show_toast("Video wallpapers play as-is — editing is disabled", ToastKind::Info);
+        } else {
+            state.push_action(Action::OpenEditor(idx));
+        }
     }
     if playlist_clicked {
         let key = wallpaper_key(&state.wallpapers[idx]);
@@ -919,7 +925,11 @@ fn draw_bottom_bar(ui: &mut Ui, state: &mut AppState, tr: &mut TextRenderer, wid
     let editor_rect = [14.0, row_y, 256.0, 32.0];
     if draw_button(ui, tr, 0xC6020, editor_rect, "Wallpaper Editor", Some(ICON_REPAIR), BtnStyle::Accent, true) {
         if let Some(idx) = state.selected {
-            state.push_action(Action::OpenEditor(idx));
+            if state.wallpapers[idx].is_video() {
+                state.show_toast("Video wallpapers play as-is — editing is disabled", ToastKind::Info);
+            } else {
+                state.push_action(Action::OpenEditor(idx));
+            }
         } else {
             state.show_toast("Select a wallpaper to edit", ToastKind::Warning);
         }
@@ -1106,7 +1116,13 @@ fn draw_popovers(ui: &mut Ui, state: &mut AppState, tr: &mut TextRenderer, width
                     state.context_menu = None;
                     match kind {
                         0 => state.push_action(Action::ApplyDesktop(idx)),
-                        1 => state.push_action(Action::OpenEditor(idx)),
+                        1 => {
+                            if state.wallpapers[idx].is_video() {
+                                state.show_toast("Video wallpapers play as-is — editing is disabled", ToastKind::Info);
+                            } else {
+                                state.push_action(Action::OpenEditor(idx));
+                            }
+                        }
                         2 => {
                             let key = wallpaper_key(&state.wallpapers[idx]);
                             if state.add_to_playlist(key) {

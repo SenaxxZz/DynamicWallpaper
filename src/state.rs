@@ -272,6 +272,11 @@ impl AppState {
     }
 
     pub fn effective_render_size(&self) -> (u32, u32) {
+        if let Some(idx) = self.applied {
+            if self.wallpapers.get(idx).map(|w| w.is_video()).unwrap_or(false) {
+                return (1920, 1080);
+            }
+        }
         let monitor = self.target_monitor();
         let (w, h) = self.settings.resolution.dimensions(&monitor);
         let scale = self.stats.effective_scale.clamp(0.5, 1.0);

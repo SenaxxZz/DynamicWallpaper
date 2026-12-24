@@ -9,12 +9,13 @@ A native Windows animated wallpaper engine written in Rust, inspired by the Wall
 - **Native Rust + wgpu** — no Electron, no web runtime, no Steam dependency.
 - **12 original procedural scenes** — Aurora Borealis, Neon City, Liquid Ink, Synthwave Grid, Deep Nebula, Ocean Sunset, Sakura Dream, Matrix Rain, Magma Lamp, Snowfall Cabin, Silk Waves and Fireflies Forest.
 - **4K UHD render target** — 3840 × 2160 offscreen rendering, blitted to the target display. 120 FPS frame cap with uncapped headroom.
+- **MP4 / H.264 video wallpapers** — import MP4/M4V files; 4K sources are transcoded once to a 1080p H.264 playback copy, decoded with Windows Media Foundation, and presented at 120 FPS with two-frame crossfade interpolation and a GPU YUV→RGB shader.
 - **200 MB working set budget** — live memory meter, adaptive quality/scale guard, working set trimming after file dialogs and imports.
 - **Windows desktop integration** — Windows 11 24H2+ raised-desktop embedding (layered child of `Progman`, z-ordered below `SHELLDLL_DefView`) with a classic `WorkerW` fallback for older Windows builds.
 - **Wallpaper Engine-style UI** — custom borderless window, title bar, Monitor 1 header, Installed / Discover / Workshop tabs, search, category filter, sort, 6-column card grid, live preview panel, playlist controls, editor, settings, displays and mobile companion modals.
 - **Live wallpaper editor** — speed, zoom, brightness, saturation, hue, parallax, quality, tint presets and tint strength with live preview and save.
 - **Playlist** — add/remove wallpapers, auto-rotate, shuffle, interval, play now, save/load JSON.
-- **Import** — PNG, JPG/JPEG, WebP, BMP and animated GIF. GIFs are decoded once and capped at 32 MB / 80 frames / 1280 × 720 to protect the memory budget.
+- **Import** — PNG, JPG/JPEG, WebP, BMP, animated GIF and MP4/M4V video. GIFs are decoded once and capped at 32 MB / 80 frames / 1280 × 720. 4K videos are transcoded to 1080p H.264 on import to keep the decoder working set low; the original file is left untouched.
 - **Local mobile remote** — opt-in HTTP server on port 8765 to select, apply, stop and control the playlist from a phone on the same Wi-Fi. No cloud connection.
 - **Start with Windows** — writes/removes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry.
 - **CLI tools** — headless screenshots, 4K benchmark, file import and monitor enumeration.
@@ -50,8 +51,15 @@ The window opens centered on the primary monitor. Select a wallpaper, then click
 # 4K benchmark (all scenes, 120 frames each)
 .\target\release\DynamicWallpaper.exe --benchmark --benchmark-frames 120 --benchmark-out benchmark_report.txt --benchmark-json benchmark.json
 
-# Import a wallpaper into the local library
+# Import a wallpaper into the local library (images, GIFs and MP4/M4V video)
 .\target\release\DynamicWallpaper.exe --import C:\path\to\wallpaper.png
+
+# Inspect a video file and decode its first frame
+.\target\release\DynamicWallpaper.exe --video-info C:\path\to\video.mp4
+.\target\release\DynamicWallpaper.exe --video-test C:\path\to\video.mp4 --out frame.png
+
+# Transcode a video to a 1080p H.264 playback copy
+.\target\release\DynamicWallpaper.exe --video-transcode C:\path\to\video.mp4 --out video_1080p.mp4
 
 # List detected monitors
 .\target\release\DynamicWallpaper.exe --monitors
@@ -81,6 +89,7 @@ Measured on Windows 11 (build 26300), NVIDIA GeForce RTX 4050 Laptop GPU, 1920 �
 - **12 / 12 scenes meet the 120 FPS target** (8.33 ms frame budget). Minimum 358.1 FPS, average 842.9 FPS, maximum 2097.5 FPS.
 - **Peak working set: 120.7 MB** — under the 200 MB budget. Peak private commit is 204.8 MB (GPU driver allocations); the budget is enforced on working set, the metric shown in Task Manager's memory column.
 - **Live app with 4K desktop wallpaper active: 120.0 FPS, 8.3 ms frame time, 141 MB working set** (peak 144 MB). Task Manager reports ~72 MB private working set.
+- **Live app with 1080p video wallpaper active: 119.3 FPS, 8.4 ms frame time, 141 MB working set** (peak 284 MB during startup/decoder initialization; the memory guard trims the working set to ~141 MB).
 - **Vulkan fallback benchmark:** 12 / 12 scenes meet 120 FPS, minimum 291.9 FPS, average 745.2 FPS, maximum 1971.7 FPS, peak working set 139.8 MB.
 
 See [BENCHMARK.md](BENCHMARK.md) for the full report and methodology.
@@ -93,7 +102,9 @@ See [BENCHMARK.md](BENCHMARK.md) for the full report and methodology.
 | `src/app.rs` | Windowed runtime, event loop, frame pacing, desktop apply/stop, import, playlist dialogs, remote commands, memory guard, FPS stats. |
 | `src/gpu.rs` | wgpu instance/adapter/device setup, DX12-first backend selection, texture helpers, readback and PNG saving. |
 | `src/wallpaper.rs` | Procedural/textured wallpaper renderer, 4K desktop target, preview target, thumbnails, media/GIF loading, scene metadata. |
+| `src/video.rs` | Media Foundation MP4/H.264 decoder, 1080p transcode, NV12→RGBA conversion, GPU video renderer and 120 FPS frame interpolation. |
 | `src/shaders/wallpaper.wgsl` | 12 procedural scene shaders plus textured image/GIF rendering. |
+| `src/shaders/video.wgsl` | NV12 Y/UV sampling, BT.709 YUV→RGB conversion and two-frame crossfade interpolation. |
 | `src/shaders/ui.wgsl`, `bg.wgsl`, `blit.wgsl` | UI quad batching, animated background, desktop blit. |
 | `src/views.rs` | All UI drawing: title bar, header, tabs, grid, preview panel, modals, popovers, toasts. |
 | `src/ui.rs` | Immediate-mode UI interaction, draw list, glyph/texture batching, clipping, tooltips. |
@@ -110,9 +121,10 @@ See [BENCHMARK.md](BENCHMARK.md) for the full report and methodology.
 ### Rendering pipeline
 
 1. The selected wallpaper is rendered every frame into a 640 × 360 preview texture for the UI.
-2. When applied, the wallpaper is rendered into a 3840 × 2160 offscreen target at the configured quality/scale, then blitted to the desktop surface.
-3. The main window UI is rendered with a custom quad/glyph batcher. When the desktop wallpaper is active, the main window is rendered every fourth frame so the desktop keeps the full 120 FPS budget; the UI remains responsive at ~30 FPS.
-4. Frame pacing uses a fixed 120 Hz deadline with catch-up (no oversleep when a frame runs long).
+2. When applied, procedural and image/GIF wallpapers are rendered into a 3840 × 2160 offscreen target at the configured quality/scale, then blitted to the desktop surface.
+3. Video wallpapers use a 1920 × 1080 desktop target. The Media Foundation decoder thread produces 1080p NV12 frames into a bounded channel; the render thread uploads Y and UV planes to two GPU texture slots and blends the current and next frame in `video.wgsl` for 120 FPS presentation. The 1080p target keeps the decoder DPB and GPU textures small.
+4. The main window UI is rendered with a custom quad/glyph batcher. When the desktop wallpaper is active, the main window is rendered every fourth frame so the desktop keeps the full 120 FPS budget; the UI remains responsive at ~30 FPS.
+5. Frame pacing uses a fixed 120 Hz deadline with catch-up (no oversleep when a frame runs long).
 
 ### Desktop embedding
 
@@ -121,7 +133,7 @@ See [BENCHMARK.md](BENCHMARK.md) for the full report and methodology.
 
 ## Limitations
 
-- **No video import.** Supported formats are PNG, JPG/JPEG, WebP, BMP and animated GIF. MP4/WebM video wallpapers are not implemented.
+- **Video support is MP4/M4V H.264 only.** WebM/VP9/AV1 are not supported. 4K sources are transcoded to a 1080p H.264 playback copy on import; the original file is left untouched. Video wallpapers play as-is (the editor controls are disabled for video) and have no audio.
 - **4K is validated offscreen.** The test machine has a 1920 × 1080 display, so the 4K target is rendered offscreen and downscaled to the display. Native 4K panel output was not tested.
 - **Windows 11 24H2+ desktop embedding requires DX12.** The Vulkan swapchain is not composited on the layered `Progman` child; Vulkan remains available for headless rendering and as a fallback on older desktop layouts.
 - **Workshop tab is local.** It shows imported wallpapers and is not connected to the Steam Workshop.

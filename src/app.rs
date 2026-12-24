@@ -22,6 +22,7 @@ use crate::state::{Action, AppState, Modal, Tab, ToastKind};
 use crate::text::TextRenderer;
 use crate::ui::{TextureKey, Ui, UiInput, UiRenderer, UiKey};
 use crate::views;
+use crate::video::VideoPlayback;
 use crate::wallpaper::WallpaperRenderer;
 
 const TITLE_H: f32 = 32.0;
@@ -94,6 +95,7 @@ struct Runtime {
     _pattern_view: wgpu::TextureView,
     _icons: Vec<(wgpu::Texture, wgpu::TextureView)>,
     wallpaper_window: Option<WallpaperWindow>,
+    video_playback: Option<VideoPlayback>,
     remote: Option<RemoteServer>,
     main_hwnd: isize,
     occluded: bool,
@@ -339,6 +341,7 @@ impl Runtime {
             _pattern_view: pattern_view,
             _icons: icons,
             wallpaper_window: None,
+            video_playback: None,
             remote: None,
             main_hwnd,
             occluded: false,
@@ -471,7 +474,8 @@ impl Runtime {
             if mem.working_set_mb > budget {
                 platform::trim_working_set();
             }
-            if self.state.settings.adaptive_quality && mem.working_set_mb > budget {
+            let applied_is_video = self.state.applied.and_then(|i| self.state.wallpapers.get(i)).map(|w| w.is_video()).unwrap_or(false);
+            if self.state.settings.adaptive_quality && !applied_is_video && mem.working_set_mb > budget {
                 let mut changed = false;
                 if self.state.stats.effective_quality > 0.56 {
                     self.state.stats.effective_quality = (self.state.stats.effective_quality - 0.1).max(0.55);
@@ -501,22 +505,33 @@ impl Runtime {
         let queue = &self.gpu.queue;
         if let Some(idx) = self.state.selected {
             if idx < self.state.wallpapers.len() {
-                let settings_override = if self.state.modal == Some(Modal::Editor) {
-                    self.state.editor_draft.clone()
+                let is_video = self.state.wallpapers[idx].is_video();
+                if is_video {
+                    if self.state.applied == Some(idx) {
+                        if let Some(video) = self.video_playback.as_ref() {
+                            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("video preview") });
+                            self.wp_renderer.render_video_preview(queue, &mut encoder, video.renderer(), video.current_slot(), video.blend());
+                            queue.submit(Some(encoder.finish()));
+                        }
+                    }
                 } else {
-                    None
-                };
-                let parallax = {
-                    let w = &self.state.wallpapers[idx];
-                    (self.state.parallax.0 * w.settings.parallax, self.state.parallax.1 * w.settings.parallax)
-                };
-                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("preview") });
-                if let Some(settings) = &settings_override {
-                    self.wp_renderer.render_preview_with_settings(queue, &mut encoder, &self.state.wallpapers[idx], settings, self.state.preview_time, parallax, 1.0);
-                } else {
-                    self.wp_renderer.render_preview(queue, &mut encoder, &self.state.wallpapers[idx], self.state.preview_time, parallax, 1.0);
+                    let settings_override = if self.state.modal == Some(Modal::Editor) {
+                        self.state.editor_draft.clone()
+                    } else {
+                        None
+                    };
+                    let parallax = {
+                        let w = &self.state.wallpapers[idx];
+                        (self.state.parallax.0 * w.settings.parallax, self.state.parallax.1 * w.settings.parallax)
+                    };
+                    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("preview") });
+                    if let Some(settings) = &settings_override {
+                        self.wp_renderer.render_preview_with_settings(queue, &mut encoder, &self.state.wallpapers[idx], settings, self.state.preview_time, parallax, 1.0);
+                    } else {
+                        self.wp_renderer.render_preview(queue, &mut encoder, &self.state.wallpapers[idx], self.state.preview_time, parallax, 1.0);
+                    }
+                    queue.submit(Some(encoder.finish()));
                 }
-                queue.submit(Some(encoder.finish()));
             }
         }
 
@@ -603,6 +618,48 @@ impl Runtime {
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (rw, rh) = self.state.effective_render_size();
+        let is_video = self.state.wallpapers[applied].is_video();
+        if is_video {
+            if self.video_playback.is_none() {
+                if let Some(path) = self.state.wallpapers[applied].video_path().map(|s| s.to_string()) {
+                    match VideoPlayback::new(&self.gpu.device, &self.gpu.queue, std::path::Path::new(&path)) {
+                        Ok(pb) => self.video_playback = Some(pb),
+                        Err(e) => {
+                            self.state.show_toast(format!("Video playback failed: {e}"), ToastKind::Error);
+                            return;
+                        }
+                    }
+                }
+            }
+            let Some(video) = self.video_playback.as_mut() else { return };
+            video.update(&self.gpu.queue);
+            let blend = video.blend();
+            let slot = video.current_slot();
+            let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("desktop video frame") });
+            self.wp_renderer.render_video_desktop(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &mut encoder,
+                &view,
+                rw,
+                rh,
+                video.renderer(),
+                slot,
+                blend,
+            );
+            self.gpu.queue.submit(Some(encoder.finish()));
+            self.gpu.queue.present(frame);
+            ww.frames += 1;
+            let elapsed = ww.fps_time.elapsed().as_secs_f32();
+            if elapsed >= 0.5 {
+                ww.fps = ww.frames as f32 / elapsed;
+                self.state.stats.desktop_fps = ww.fps;
+                ww.frames = 0;
+                ww.fps_time = Instant::now();
+            }
+            return;
+        }
+        self.video_playback = None;
         let quality = (self.state.stats.effective_quality * self.state.settings.quality.factor()).clamp(0.3, 1.0);
         let parallax = {
             let w = &self.state.wallpapers[applied];
@@ -731,6 +788,18 @@ impl Runtime {
             return;
         }
         self.stop_desktop(false);
+        let video_playback = if self.state.wallpapers[idx].is_video() {
+            let path = self.state.wallpapers[idx].video_path().unwrap_or("").to_string();
+            match VideoPlayback::new(&self.gpu.device, &self.gpu.queue, std::path::Path::new(&path)) {
+                Ok(pb) => Some(pb),
+                Err(e) => {
+                    self.state.show_toast(format!("Video playback failed: {e}"), ToastKind::Error);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let monitor = self.state.target_monitor();
         let attrs = Window::default_attributes()
             .with_title("DynamicWallpaper Desktop")
@@ -781,6 +850,7 @@ impl Runtime {
             fps_time: now,
             fps: 0.0,
         });
+        self.video_playback = video_playback;
         self.state.applied = Some(idx);
         self.state.stats.desktop_active = true;
         self.state.stats.desktop_fps = 0.0;
@@ -792,6 +862,7 @@ impl Runtime {
     }
 
     fn stop_desktop(&mut self, notify: bool) {
+        self.video_playback = None;
         if let Some(ww) = self.wallpaper_window.take() {
             platform::detach_window_from_desktop(ww.hwnd);
             drop(ww);
@@ -812,7 +883,7 @@ impl Runtime {
 
     fn import_wallpaper(&mut self) {
         let picked = rfd::FileDialog::new()
-            .add_filter("Wallpapers (PNG, JPG, WebP, BMP, GIF)", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+            .add_filter("Wallpapers (PNG, JPG, WebP, BMP, GIF, MP4)", &["png", "jpg", "jpeg", "webp", "bmp", "gif", "mp4", "m4v"])
             .set_title("Open Wallpaper")
             .pick_file();
         let Some(path) = picked else { return };

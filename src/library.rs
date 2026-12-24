@@ -199,6 +199,7 @@ pub fn wallpaper_key(w: &Wallpaper) -> String {
         WallpaperSource::Procedural { scene } => format!("scene:{}", SCENES.get(*scene).map(|s| s.id).unwrap_or("unknown")),
         WallpaperSource::Image { path } => format!("import:{path}"),
         WallpaperSource::Gif { path } => format!("import:{path}"),
+        WallpaperSource::Video { path } => format!("import:{path}"),
     }
 }
 
@@ -238,8 +239,36 @@ pub fn import_wallpaper_file(
     source_path: &Path,
 ) -> Result<Wallpaper, String> {
     let ext = source_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif") {
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "mp4" | "m4v") {
         return Err(format!("Unsupported file type: .{ext}"));
+    }
+    if matches!(ext.as_str(), "mp4" | "m4v") {
+        let info = crate::video::probe_video(source_path)?;
+        let stem = source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("video");
+        let out_name = format!("{stem}_1080p.mp4");
+        let dest = unique_import_path(&out_name);
+        if info.width > 1920 {
+            if let Err(e) = crate::video::transcode_video_to_1080p(source_path, &dest) {
+                let _ = std::fs::remove_file(&dest);
+                return Err(e);
+            }
+        } else {
+            std::fs::copy(source_path, &dest).map_err(|e| format!("copy video failed: {e}"))?;
+        }
+        let (rgba, tw, th) = video_thumbnail(&dest)?;
+        let thumb = upload_thumbnail(renderer, device, queue, &rgba, tw, th);
+        let added_at = now_millis();
+        let mut w = Wallpaper::from_video(&dest, thumb, added_at);
+        let title = source_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Video Wallpaper")
+            .replace(['_', '-'], " ");
+        if !title.trim().is_empty() {
+            w.title = title;
+        }
+        w.id = fnv1a(&format!("video:{}:{}", dest.to_string_lossy(), added_at));
+        return Ok(w);
     }
     let file_name = source_path.file_name().and_then(|s| s.to_str()).unwrap_or("wallpaper");
     let dest = unique_import_path(file_name);
@@ -270,11 +299,23 @@ pub fn load_imported_wallpaper(
     persisted: &PersistedWallpaper,
 ) -> Result<Wallpaper, String> {
     let path = match &persisted.source {
-        WallpaperSource::Image { path } | WallpaperSource::Gif { path } => PathBuf::from(path),
+        WallpaperSource::Image { path } | WallpaperSource::Gif { path } | WallpaperSource::Video { path } => PathBuf::from(path),
         WallpaperSource::Procedural { .. } => return Err("not an imported wallpaper".to_string()),
     };
     if !path.exists() {
         return Err(format!("Missing file: {}", path.display()));
+    }
+    if matches!(persisted.source, WallpaperSource::Video { .. }) {
+        let (rgba, tw, th) = video_thumbnail(&path)?;
+        let thumb = upload_thumbnail(renderer, device, queue, &rgba, tw, th);
+        let mut w = Wallpaper::from_video(&path, thumb, persisted.added_at);
+        if !persisted.title.trim().is_empty() {
+            w.title = persisted.title.clone();
+        }
+        w.settings = persisted.settings.clone();
+        w.settings.clamp();
+        w.id = fnv1a(&format!("video:{}:{}", path.to_string_lossy(), persisted.added_at));
+        return Ok(w);
     }
     let loaded = load_media_file(renderer, device, queue, &path)?;
     let thumb = upload_thumbnail(renderer, device, queue, &loaded.thumb_rgba, loaded.thumb_w, loaded.thumb_h);
@@ -286,6 +327,14 @@ pub fn load_imported_wallpaper(
     w.settings.clamp();
     w.id = fnv1a(&format!("import:{}:{}", path.to_string_lossy(), persisted.added_at));
     Ok(w)
+}
+
+fn video_thumbnail(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
+    let frame = crate::video::decode_first_frame(path)?;
+    let tw = 384u32;
+    let th = 216u32;
+    let rgba = crate::video::nv12_to_rgba(&frame, tw, th);
+    Ok((rgba, tw, th))
 }
 
 pub fn make_persisted_wallpaper(w: &Wallpaper) -> PersistedWallpaper {

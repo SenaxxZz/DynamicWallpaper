@@ -139,6 +139,7 @@ pub enum WallpaperSource {
     Procedural { scene: usize },
     Image { path: String },
     Gif { path: String },
+    Video { path: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,11 +315,42 @@ impl Wallpaper {
         }
     }
 
+    pub fn from_video(path: &Path, thumb: ThumbTexture, added_at: u64) -> Self {
+        let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Video Wallpaper").replace(['_', '-'], " ");
+        Self {
+            id: fnv1a(&format!("video:{}:{}", path.to_string_lossy(), added_at)),
+            title,
+            author: "You".to_string(),
+            description: "Video wallpaper decoded with Windows Media Foundation and rendered at 120 FPS with frame interpolation.".to_string(),
+            category: "Imported".to_string(),
+            tags: vec!["Imported".to_string(), "Video".to_string(), "1080p".to_string(), "120 FPS".to_string()],
+            source: WallpaperSource::Video { path: path.to_string_lossy().to_string() },
+            settings: WallpaperSettings::default(),
+            built_in: false,
+            accent: [0.55, 0.75, 0.95, 1.0],
+            thumb: Some(thumb),
+            media: None,
+            added_at,
+        }
+    }
+
+    pub fn is_video(&self) -> bool {
+        matches!(self.source, WallpaperSource::Video { .. })
+    }
+
+    pub fn video_path(&self) -> Option<&str> {
+        match &self.source {
+            WallpaperSource::Video { path } => Some(path),
+            _ => None,
+        }
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self.source {
             WallpaperSource::Procedural { .. } => "Procedural",
             WallpaperSource::Image { .. } => "Image",
             WallpaperSource::Gif { .. } => "GIF",
+            WallpaperSource::Video { .. } => "Video",
         }
     }
 
@@ -739,6 +771,7 @@ impl WallpaperRenderer {
                     self.render_textured(queue, encoder, target_view, width, height, media, settings, time, parallax, quality, 0.0);
                 }
             }
+            WallpaperSource::Video { .. } => {}
         }
     }
 
@@ -837,6 +870,54 @@ impl WallpaperRenderer {
         pass.set_pipeline(&self.blit_pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_video_desktop(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        surface_view: &wgpu::TextureView,
+        render_width: u32,
+        render_height: u32,
+        video: &crate::video::VideoRenderer,
+        current_slot: usize,
+        blend: f32,
+    ) {
+        self.ensure_desktop_target(device, render_width, render_height);
+        let Some(target) = &self.desktop_target else { return };
+        video.render(queue, encoder, &target.view, current_slot, blend);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("video desktop blit pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: surface_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.blit_pipeline);
+        pass.set_bind_group(0, &target.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    pub fn render_video_preview(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        video: &crate::video::VideoRenderer,
+        current_slot: usize,
+        blend: f32,
+    ) {
+        video.render(queue, encoder, &self.preview_view, current_slot, blend);
     }
 }
 

@@ -85,6 +85,21 @@ Measured on the release build with the desktop wallpaper applied to Monitor 1 (A
 
 The live app renders the main window every fourth frame while the desktop wallpaper is active so the desktop keeps the full 120 FPS budget. The UI preview remains responsive at ~30 FPS.
 
+## Video wallpaper measurement
+
+Measured on the release build with `minecraft-aurora-night-cabin-live-wallpaper.mp4` applied to Monitor 1 (1920 × 1080 target, 120 FPS cap, DirectX 12):
+
+- **Source:** 3840 × 2160 H.264, 30.00 FPS, 406 frames, 13.53 s, 8.27 MB.
+- **Import:** transcoded once to a 1920 × 1080 H.264 playback copy (5.96 MB, 30 FPS, 406 frames) with the Media Foundation Sink Writer; the original 4K file is left untouched.
+- **Playback:** Media Foundation Source Reader decodes 1080p NV12 frames; the GPU uploads Y/UV planes to two texture slots and `video.wgsl` blends the current and next frame for 120 FPS presentation.
+- **Live FPS:** 119.3 FPS
+- **Frame time:** 8.4 ms
+- **Working set:** 141 MB steady state (peak 284 MB during startup and decoder initialization; the memory guard trims the working set to ~141 MB)
+- **Decoder throughput:** 90 frames decoded in 1.99 s (~45 FPS), working set 132.6 MB, peak 138.4 MB
+- **Video memory:** two 1920 × 1080 NV12 texture slots (~6.2 MB GPU) plus the 1920 × 1080 desktop target (~8.3 MB GPU)
+
+The 1080p transcode is the key memory optimization: a 4K H.264 decoder DPB is roughly four times larger, which pushed the live app over the 200 MB working set budget. The 1080p playback copy keeps the decoder DPB small while the GPU handles the final 1920 × 1080 presentation.
+
 ## Notes
 
 - The 200 MB budget is enforced on **working set**, the physical memory metric shown in Task Manager's memory column. Private commit can be higher because the GPU driver reserves address space; the benchmark reports both.
